@@ -1,0 +1,49 @@
+name: Scripture iOS Simulator
+'on':
+  workflow_dispatch:
+  push:
+    branches: [ios-simulator]
+    paths: ['ios/**', 'shared/**', '.github/workflows/ios-simulator.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile unsigned simulator app
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -project ios/Scripture.xcodeproj -target Scripture \
+            -configuration Release -sdk iphonesimulator \
+            SYMROOT="$RUNNER_TEMP/products" OBJROOT="$RUNNER_TEMP/objects" \
+            CODE_SIGNING_ALLOWED=NO build
+          app="$RUNNER_TEMP/products/Release-iphonesimulator/Scripture.app"
+          test -x "$app/Scripture"
+          for file in shared/*; do cmp "$file" "$app/$file"; done
+          echo "APP=$app" >> "$GITHUB_ENV"
+      - name: Launch on an available simulated iPhone
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import sys,json
+          devices=json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime in sorted(devices,reverse=True)
+                     if ".iOS-" in runtime for d in devices[runtime]
+                     if d["name"].startswith("iPhone")))')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$APP"
+          xcrun simctl launch "$device" org.scripture.kjvreader
+          sleep 10
+          xcrun simctl io "$device" screenshot scripture-iphone.png
+          xcrun simctl spawn "$device" launchctl list | grep 'org.scripture.kjvreader' | awk '$1 ~ /^[0-9]+$/ {alive=1} END {exit !alive}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scripture-iphone
+          path: scripture-iphone.png
+          retention-days: 7
